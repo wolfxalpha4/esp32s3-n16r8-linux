@@ -1,0 +1,15 @@
+# BusyBox init for ESP32-S3 N16R8 (NOMMU)
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm /run/lock/subsys
+::sysinit:/bin/mount -a
+::sysinit:/sbin/sysctl -p /etc/sysctl.conf
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+
+# Consoles: UART0 (ttyS0), USB-Serial-JTAG (ttyACM0), ST7735 FB (tty1)
+ttyS0::respawn:/sbin/getty -L ttyS0 115200 vt100
+ttyACM0::respawn:/sbin/getty -L ttyACM0 115200 vt100
+tty1::respawn:/sbin/getty 38400 tty1 linux
+
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r

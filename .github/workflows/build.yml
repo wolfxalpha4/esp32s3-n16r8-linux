@@ -1,0 +1,188 @@
+name: Build ESP32-S3 N16R8 Buildroot Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+env:
+  CTNG_TARGET: xtensa-esp32s3-linux-uclibcfdpic
+
+jobs:
+  build:
+    name: Build Toolchain, Kernel, Rootfs & Bootloader
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake bash bc bison build-essential bzip2 cmake cpio \
+            curl file flex gawk git gperf help2man libncurses-dev libtool \
+            libtool-bin libusb-1.0-0 ninja-build python3 python3-pip \
+            python3-venv rsync texinfo unzip wget xz-utils zip
+
+      - name: Cache Xtensa FDPIC toolchain and dynconfig
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: toolchain_cache
+          key: xtensa-s3-fdpic-v1-${{ runner.os }}
+
+      - name: Build Xtensa dynconfig and crosstool-NG toolchain
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p work toolchain_cache
+          pushd work
+
+          git clone --depth=1 -b original https://github.com/jcmvbkbc/xtensa-dynconfig.git
+          git clone --depth=1 https://github.com/jcmvbkbc/config-esp32s3.git esp32s3
+          make -C xtensa-dynconfig ORIG=1 CONF_DIR="$(pwd)" esp32s3.so
+          cp xtensa-dynconfig/esp32s3.so "$GITHUB_WORKSPACE/toolchain_cache/esp32s3.so"
+          export XTENSA_GNU_CONFIG="$GITHUB_WORKSPACE/toolchain_cache/esp32s3.so"
+
+          git clone --depth=1 -b xtensa-fdpic https://github.com/jcmvbkbc/crosstool-NG.git
+          pushd crosstool-NG
+          ./bootstrap
+          ./configure --enable-local
+          make -j"$(nproc)"
+          ./ct-ng "${{ env.CTNG_TARGET }}"
+          CT_PREFIX="$GITHUB_WORKSPACE/toolchain_cache" ./ct-ng build
+          popd
+          popd
+          rm -rf work
+
+      - name: Export toolchain environment
+        run: |
+          echo "XTENSA_GNU_CONFIG=$GITHUB_WORKSPACE/toolchain_cache/esp32s3.so" >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/toolchain_cache/${{ env.CTNG_TARGET }}/bin" >> "$GITHUB_PATH"
+          ls -la "$GITHUB_WORKSPACE/toolchain_cache/esp32s3.so"
+          "$GITHUB_WORKSPACE/toolchain_cache/${{ env.CTNG_TARGET }}/bin/${{ env.CTNG_TARGET }}-gcc" -v
+
+      - name: Compile rootfs helper utilities
+        run: |
+          mkdir -p board/esp32s3-n16r8-lama/rootfs_overlay/usr/bin
+          "${{ env.CTNG_TARGET }}-gcc" -Os -Wall scripts/fb_status.c \
+            -o board/esp32s3-n16r8-lama/rootfs_overlay/usr/bin/fb_status
+          chmod +x board/esp32s3-n16r8-lama/rootfs_overlay/usr/bin/fb_status
+          chmod +x board/esp32s3-n16r8-lama/mkfs-etc.sh \
+            board/esp32s3-n16r8-lama/post-image.sh \
+            board/esp32s3-n16r8-lama/rootfs_overlay/etc/init.d/S99fbstatus
+
+      - name: Clone Buildroot (xtensa-2024.08-fdpic) and stage board files
+        run: |
+          git clone --depth=1 -b xtensa-2024.08-fdpic https://github.com/jcmvbkbc/buildroot.git buildroot
+          rm -rf buildroot/board/esp32s3-n16r8-lama
+          cp -a board/esp32s3-n16r8-lama buildroot/board/esp32s3-n16r8-lama
+          cp kernel/linux.config buildroot/board/esp32s3-n16r8-lama/linux.config
+          cp dts/esp32s3-n16r8-lama.dts buildroot/board/esp32s3-n16r8-lama/esp32s3-n16r8-lama.dts
+          sed "s|^BR2_TOOLCHAIN_EXTERNAL_PATH=.*|BR2_TOOLCHAIN_EXTERNAL_PATH=\"$GITHUB_WORKSPACE/toolchain_cache/${{ env.CTNG_TARGET }}\"|" \
+            configs/esp32s3_n16r8_lama_defconfig > buildroot/configs/esp32s3_n16r8_lama_defconfig
+
+      - name: Build Linux kernel and Buildroot rootfs
+        run: |
+          mkdir -p out
+          make -C buildroot O="$GITHUB_WORKSPACE/out" esp32s3_n16r8_lama_defconfig
+          make -C buildroot O="$GITHUB_WORKSPACE/out" -j"$(nproc)"
+          ls -lh out/images/
+          python3 -c '
+          import os, sys
+          limits = {"xipImage": 0x4e0000, "rootfs.cramfs": 0x9f0000, "etc.jffs2": 0x70000}
+          for name, limit in limits.items():
+              p = os.path.join("out/images", name)
+              sz = os.path.getsize(p)
+              print(f"{name}: {sz} / {limit} bytes ({100.0*sz/limit:.1f}%)")
+              if sz > limit:
+                  sys.exit(f"ERROR: {name} exceeds partition size!")
+          '
+
+      - name: Cache ESP-IDF for bootloader build
+        uses: actions/cache@v4
+        with:
+          path: ~/.espressif
+          key: espidf-esp32s3-ipc-5.1.1-v1-${{ runner.os }}
+
+      - name: Build ESP32-S3 N16R8 IPC bootloader & partition table
+        run: |
+          git clone --depth=1 -b ipc-5.1.1 https://github.com/jcmvbkbc/esp-hosted.git esp-hosted
+          pushd esp-hosted/esp_hosted_ng/esp/esp_driver
+          git submodule update --init --depth=1 esp-idf
+          pushd esp-idf
+          git submodule update --init --depth=1
+          ./install.sh esp32s3
+          popd
+          rm -rf esp-idf/components/esp_wifi/lib/*
+          cp -r lib/* esp-idf/components/esp_wifi/lib/
+
+          . esp-idf/export.sh
+          cd network_adapter
+          cp "$GITHUB_WORKSPACE/board/esp32s3-n16r8-lama/partitions-16mb.csv" partition_table.esp32s3.16m
+          cp "$GITHUB_WORKSPACE/board/esp32s3-n16r8-lama/sdkconfig.n16r8" sdkconfig.n16r8
+          rm -f sdkconfig
+          idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.n16r8" set-target esp32s3 build
+          popd
+
+      - name: Package flashable images and merged binary
+        run: |
+          mkdir -p dist
+          cp esp-hosted/esp_hosted_ng/esp/esp_driver/network_adapter/build/bootloader/bootloader.bin dist/
+          cp esp-hosted/esp_hosted_ng/esp/esp_driver/network_adapter/build/partition_table/partition-table.bin dist/
+          cp esp-hosted/esp_hosted_ng/esp/esp_driver/network_adapter/build/network_adapter.bin dist/
+          cp out/images/etc.jffs2 dist/
+          cp out/images/xipImage dist/
+          cp out/images/rootfs.cramfs dist/
+          cp board/esp32s3-n16r8-lama/partitions-16mb.csv dist/
+          cp README.md dist/
+
+          cat > dist/flash.sh << 'EOF'
+          #!/bin/bash
+          set -e
+          PORT="${1:-/dev/ttyACM0}"
+          BAUD="${2:-921600}"
+          python3 -m esptool --chip esp32s3 -p "$PORT" -b "$BAUD" --before default_reset --after hard_reset write_flash \
+            --flash_mode dio --flash_freq 80m --flash_size 16MB \
+            0x0      bootloader.bin \
+            0x8000   partition-table.bin \
+            0x10000  network_adapter.bin \
+            0xb0000  etc.jffs2 \
+            0x120000 xipImage \
+            0x600000 rootfs.cramfs
+          EOF
+          chmod +x dist/flash.sh
+
+          (
+            . esp-hosted/esp_hosted_ng/esp/esp_driver/esp-idf/export.sh
+            cd dist
+            esptool.py --chip esp32s3 merge_bin -o esp32s3-n16r8-lama-merged.bin \
+              --flash_mode dio --flash_freq 80m --flash_size 16MB \
+              0x0      bootloader.bin \
+              0x8000   partition-table.bin \
+              0x10000  network_adapter.bin \
+              0xb0000  etc.jffs2 \
+              0x120000 xipImage \
+              0x600000 rootfs.cramfs
+          )
+
+          (cd dist && zip -r9 ../esp32s3-n16r8-lama-linux.zip .)
+          ls -lh esp32s3-n16r8-lama-linux.zip dist/
+
+      - name: Upload Buildroot Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32s3-n16r8-lama-linux
+          path: esp32s3-n16r8-lama-linux.zip
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0-${{ github.run_number }}
+          name: ESP32-S3 N16R8 Buildroot Linux - Build #${{ github.run_number }}
+          files: esp32s3-n16r8-lama-linux.zip

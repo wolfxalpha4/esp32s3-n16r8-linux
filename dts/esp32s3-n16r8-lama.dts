@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Device Tree for ESP32-S3 N16R8 (16MB Flash, 8MB Octal PSRAM)
+ * Hardware wiring matching the ESPLama ("Delay Lama") board:
+ *   - ST7735S 128x160 BlackTab SPI TFT:
+ *       CS=GPIO4, RST=GPIO5, DC=GPIO6, MOSI=GPIO7, SCK=GPIO15, BL=GPIO16
+ *   - Rotary Encoder (optional):
+ *       GND=GPIO3, VCC=GPIO46, SW=GPIO9, DT=GPIO10, CLK=GPIO11
+ *   - Consoles:
+ *       UART0 (TX=43, RX=44), USB-Serial-JTAG ACM (D-=19, D+=20), fbcon (tty0)
+ */
+/dts-v1/;
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include "gpio-esp32.h"
+#include "esp32s3.dtsi"
+
+/ {
+	model = "ESP32-S3 N16R8 (Lama Display Board)";
+	compatible = "espressif,esp32s3";
+
+	chosen {
+		bootargs = "earlycon=esp32s3uart,mmio32,0x60000000,115200n8,40000000 console=ttyS0,115200n8 console=ttyACM0,115200n8 console=tty0 fbcon=font:MINI4x6 rw root=mtd:rootfs no_hash_pointers ";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x3d800000 0x00800000>;
+	};
+
+	gpio_keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&enc_sw_pin>;
+
+		button-enter {
+			label = "Encoder SW";
+			linux,code = <KEY_ENTER>;
+			gpios = <&gpio0 9 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+			debounce-interval = <20>;
+		};
+	};
+
+	rotary@0 {
+		compatible = "rotary-encoder";
+		pinctrl-names = "default";
+		pinctrl-0 = <&enc_quad_pins>;
+		gpios = <&gpio0 11 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>,
+			<&gpio0 10 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+		linux,axis = <REL_WHEEL>;
+		rotary-encoder,encoding = "gray";
+		rotary-encoder,relative-axis;
+	};
+};
+
+&gpio_in_mux {
+	status = "ok";
+
+	usb_device_in: usb_device_in {
+		pinctrl-single,pins = <
+			GPIO_FUNC_IN_SEL(58) 0x38		/* usb_otg_iddig_in: fixed '1' */
+			GPIO_FUNC_IN_SEL(59) 0x3c		/* usb_srp_avalid_in: fixed '0' */
+			GPIO_FUNC_IN_SEL(60) 0x38		/* usb_srp_bvalid_in: fixed '1' */
+			GPIO_FUNC_IN_SEL(61) 0x38>;		/* usb_otg_vbusvalid_in: fixed '1' */
+	};
+
+	usb_host_in: usb_host_in {
+		pinctrl-single,pins = <
+			GPIO_FUNC_IN_SEL(58) 0x3c		/* usb_otg_iddig_in: fixed '0' */
+			GPIO_FUNC_IN_SEL(59) 0x38		/* usb_srp_avalid_in: fixed '1' */
+			GPIO_FUNC_IN_SEL(60) 0x3c		/* usb_srp_bvalid_in: fixed '0' */
+			GPIO_FUNC_IN_SEL(61) 0x38>;		/* usb_otg_vbusvalid_in: fixed '1' */
+	};
+};
+
+&gpio_out_mux {
+	status = "ok";
+
+	spi2_gpio_out: spi2_gpio_out {
+		pinctrl-single,pins = <
+			GPIO_FUNC_OUT_SEL(4)  110		/* SPI2 CS0:  GPIO4,  signal 110 (FSPICS0) */
+			GPIO_FUNC_OUT_SEL(7)  103		/* SPI2 MOSI: GPIO7,  signal 103 (FSPID)   */
+			GPIO_FUNC_OUT_SEL(15) 101>;		/* SPI2 SCK:  GPIO15, signal 101 (FSPICLK) */
+	};
+};
+
+&rtc_iomux {
+	status = "ok";
+
+	usb_rtc_pins: usb_rtc_pins {
+		pinctrl-single,pins = <
+			PIN(19) RTC_MUX_SEL			/* USB_D- */
+			PIN(20) RTC_MUX_SEL>;			/* USB_D+ */
+	};
+};
+
+&iomux {
+	status = "ok";
+
+	spi2_pins: spi2_pins {
+		pinctrl-single,pins = <
+			PIN(4)  (FUN_SEL(1) | FUN_DRV_20MA)	/* CS0 */
+			PIN(7)  (FUN_SEL(1) | FUN_DRV_40MA)	/* MOSI */
+			PIN(15) (FUN_SEL(1) | FUN_DRV_40MA)>;	/* SCK */
+	};
+
+	lcd_pins: lcd_pins {
+		pinctrl-single,pins = <
+			PIN(5)  (FUN_SEL(1) | FUN_DRV_20MA)	/* LCD_RST */
+			PIN(6)  (FUN_SEL(1) | FUN_DRV_20MA)	/* LCD_DC */
+			PIN(16) (FUN_SEL(1) | FUN_DRV_20MA)>;	/* LCD_BL */
+	};
+
+	enc_pwr_pins: enc_pwr_pins {
+		pinctrl-single,pins = <
+			PIN(3)  (FUN_SEL(1) | FUN_DRV_20MA)	/* Encoder GND */
+			PIN(46) (FUN_SEL(1) | FUN_DRV_20MA)>;	/* Encoder VCC */
+	};
+
+	enc_sw_pin: enc_sw_pin {
+		pinctrl-single,pins = <
+			PIN(9)  (FUN_SEL(1) | FUN_DRV_20MA | FUN_IE | FUN_WPU)>;
+	};
+
+	enc_quad_pins: enc_quad_pins {
+		pinctrl-single,pins = <
+			PIN(10) (FUN_SEL(1) | FUN_DRV_20MA | FUN_IE | FUN_WPU)
+			PIN(11) (FUN_SEL(1) | FUN_DRV_20MA | FUN_IE | FUN_WPU)>;
+	};
+
+	uart0_pins: uart0_pins {
+		pinctrl-single,pins = <
+			PIN(43) FUN0_20MA			/* U0TXD */
+			PIN(44) FUN0_20MA_IE_WPU>;		/* U0RXD */
+	};
+
+	usb_pins: usb_pins {
+		pinctrl-single,pins = <
+			PIN(19) MUX_SLP_SEL			/* USB_D- */
+			PIN(20) MUX_SLP_SEL>;			/* USB_D+ */
+	};
+};
+
+&gpio0 {
+	status = "ok";
+	pinctrl-names = "default";
+	pinctrl-0 = <&enc_pwr_pins>;
+
+	enc-gnd-hog {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "enc-gnd";
+	};
+
+	enc-vcc-hog {
+		gpio-hog;
+		gpios = <46 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "enc-vcc";
+	};
+};
+
+&uart0 {
+	pinctrl-0 = <&uart0_pins>;
+	pinctrl-names = "default";
+	status = "ok";
+};
+
+&spi2 {
+	pinctrl-0 = <&spi2_pins &spi2_gpio_out>;
+	pinctrl-names = "default";
+	status = "ok";
+
+	lcd_spi@0 {
+		compatible = "sitronix,st7735r";
+		reg = <0>;
+		spi-max-frequency = <20000000>;
+		buswidth = <8>;
+		dc-gpios = <&gpio0 6 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
+		led-gpios = <&gpio0 16 GPIO_ACTIVE_HIGH>;
+		width = <128>;
+		height = <160>;
+		rotate = <90>;
+
+		pinctrl-0 = <&lcd_pins>;
+		pinctrl-names = "default";
+	};
+};
+
+/*
+ * Native USB-Serial-JTAG console (/dev/ttyACM0) on GPIO 19/20.
+ * To switch GPIO 19/20 to DWC2 USB OTG Host mode instead, change #if 0 below to #if 1.
+ */
+&acm {
+	status = "ok";
+};
+
+#if 0
+&usb_phy {
+	status = "ok";
+};
+
+&usb {
+	dr_mode = "host";
+	pinctrl-0 = <&usb_host_in &usb_rtc_pins>;
+	pinctrl-names = "default";
+	status = "ok";
+};
+#endif
+
+&ipc {
+	wifi@1 {
+		compatible = "esp,esp32-wifi-shmem";
+		reg = <1>;
+	};
+};
+
+&intc {
+	reg = <0x600c2800 0x800>;
+};

@@ -1,0 +1,11 @@
+#!/bin/sh
+
+case "$1" in
+  start)
+    if [ -c /dev/fb0 ] && [ -x /usr/bin/fb_status ]; then
+      /usr/bin/fb_status || true
+    fi
+    ;;
+  stop)
+    ;;
+esac

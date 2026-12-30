@@ -1,0 +1,1 @@
+earlycon=esp32s3uart,mmio32,0x60000000,115200n8,40000000 console=ttyS0,115200n8 console=ttyACM0,115200n8 console=tty0 fbcon=font:MINI4x6 rw root=mtd:rootfs no_hash_pointers
